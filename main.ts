@@ -169,6 +169,7 @@ interface PendingOrder {
   clientId: string;
   mint: string;
   side: "buy" | "sell";
+  kind: "trend" | "probe" | "exit";
   quoteLamports: bigint;
   slot: number;
 }
@@ -184,6 +185,9 @@ const awaitSell = new Set<string>();
 const probed = new Set<string>();
 const closedMints = new Set<string>();
 const cooldownUntil = new Map<string, number>();
+// Slot order beli dikirim, dicatat saat fill tiba (pending sudah terhapus
+// saat itu, jadi syncPositions tidak bisa lagi membacanya dari pending).
+const buyFillSlot = new Map<string, number>();
 let cashLamports = 0n;
 let nextClientId = 1;
 let currentSlot = 0;
@@ -271,7 +275,8 @@ function processFills(fills: FillMessage[]): void {
       pendingBuyMints.delete(order.mint);
       if (fill.status === "filled") {
         awaitBuy.add(order.mint);
-        if (order.quoteLamports === PROBE_SIZE_LAMPORTS) {
+        buyFillSlot.set(order.mint, order.slot);
+        if (order.kind === "probe") {
           probed.add(order.mint);
         }
       }
@@ -305,8 +310,10 @@ function syncPositions(account: AccountMessage, slot: number): void {
         tokenAmount: pos.token_amount,
         costLamports: pos.cost_lamports,
         entryPrice,
-        entrySlot: pendingBuySlot(pos.mint) ?? slot,
+        entrySlot:
+          buyFillSlot.get(pos.mint) ?? pendingBuySlot(pos.mint) ?? slot,
       });
+      buyFillSlot.delete(pos.mint);
       awaitBuy.delete(pos.mint);
     }
   }
@@ -409,6 +416,7 @@ function handleBatch(batch: BatchMessage): void {
       clientId,
       mint: pos.mint,
       side: "sell",
+      kind: "exit",
       quoteLamports: 0n,
       slot: batch.slot,
     });
@@ -464,6 +472,7 @@ function handleBatch(batch: BatchMessage): void {
       clientId,
       mint: coin.mint,
       side: "buy",
+      kind: desired === PROBE_SIZE_LAMPORTS ? "probe" : "trend",
       quoteLamports: size,
       slot: batch.slot,
     });
